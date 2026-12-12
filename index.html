@@ -5,6 +5,12 @@
 <meta name="theme-color" content="#8A6F4D">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Bread Toast Bakery — Dashboard</title>
+<link rel="icon" href="assets/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Bread Toast">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -27,6 +33,12 @@ a{color:inherit;text-decoration:none}
 /* ---------- header ---------- */
 .top{position:sticky;top:0;z-index:40;background:var(--head);color:#FFF9EE;
   padding:14px 16px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.top .brand{display:flex;align-items:center;gap:9px;min-width:0}
+/* The logo's own background is white, so on the brown header it sits in a
+   cream chip rather than being keyed out - removing the white would leave
+   fringes on the antialiased edges and eat any white inside the artwork. */
+.top .brand img{width:32px;height:32px;flex:none;border-radius:8px;background:#FBF7EE;
+  padding:2px;object-fit:contain;display:block}
 .top b{font-size:17px;font-weight:700;letter-spacing:.2px}
 .top .d{font-size:12.5px;display:flex;gap:8px;align-items:center;white-space:nowrap}
 .top .ar{border:1px solid rgba(255,249,238,.45);border-radius:8px;width:28px;height:28px;
@@ -165,8 +177,9 @@ a{color:inherit;text-decoration:none}
         background:linear-gradient(135deg,var(--head2) 0%,#8A6F4D 55%,#B08C5F 100%);}
   .gate-card{width:100%;max-width:380px;background:#fff;border-radius:18px;padding:34px 28px;text-align:center;
              box-shadow:0 18px 50px rgba(0,0,0,.32);}
-  .gate-lock{width:66px;height:66px;margin:0 auto 16px;border-radius:50%;display:flex;align-items:center;
-             justify-content:center;font-size:30px;background:#F3E3C2;}
+  /* The source logo is 441x396, so a 96px box is well above 2x on a phone and
+     stays crisp; object-fit keeps its proportions rather than squashing it. */
+  .gate-logo{width:96px;height:96px;margin:0 auto 14px;display:block;object-fit:contain;}
   .gate-title{margin:0;font-size:1.4rem;font-weight:800;color:var(--head2);letter-spacing:.2px;}
   .gate-sub{margin:5px 0 22px;font-size:.78rem;font-weight:700;color:#8A6F4D;text-transform:uppercase;letter-spacing:1.6px;}
   .gate-input{width:100%;padding:13px 15px;border:2px solid #e3dccf;border-radius:10px;font-size:1rem;
@@ -185,7 +198,7 @@ a{color:inherit;text-decoration:none}
 
 <div id="gate" class="gate">
   <div class="gate-card" id="gateCard">
-    <div class="gate-lock" aria-hidden="true">🔒</div>
+    <img class="gate-logo" src="assets/logo.png" alt="Bread Toast Bakery" width="96" height="96" decoding="async">
     <h1 class="gate-title">Bread Toast Bakery</h1>
     <div class="gate-sub">Live Dashboard</div>
     <form id="gateForm" autocomplete="off">
@@ -199,7 +212,10 @@ a{color:inherit;text-decoration:none}
 
 <div class="app" id="app" style="display:none">
   <div class="top">
-    <b>Bread Toast</b>
+    <span class="brand">
+      <img src="assets/logo.png" alt="" width="32" height="32" decoding="async">
+      <b>Bread Toast</b>
+    </span>
     <div class="d" id="dctl"></div>
   </div>
 
