@@ -266,6 +266,9 @@ const DAY = 86400000;
 const HQ_CO = 1;                 // Bread Toast Bakery, the pre-July company
 const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 let UID = null, refreshTimer = null;
+// The dashboard password. Sent as X-Dash-Key on every call and checked by the
+// Worker; nothing derived from it is stored in this file.
+let DASH_KEY = null;
 
 /* ---------- branches ---------- */
 const BRANCHES = [
@@ -726,7 +729,9 @@ async function rawRpc(endpoint, method, params){
     let res;
     try {
       res = await fetch(RPC_BASE + endpoint, {
-        method: 'POST', headers: { 'Content-Type': 'text/xml' }, body
+        method: 'POST',
+        headers: { 'Content-Type': 'text/xml', 'X-Dash-Key': DASH_KEY || '' },
+        body
       });
     } catch (e){
       const err = new Error('NETWORK'); err.cors = true; throw err;   // CORS/offline
@@ -734,6 +739,11 @@ async function rawRpc(endpoint, method, params){
     if ((res.status === 429 || res.status === 503) && attempt < 6){
       await sleep(250 * Math.pow(2, attempt) + Math.random()*150);    // backoff + jitter
       continue;
+    }
+    if (res.status === 401){
+      // Wrong or missing dashboard password. Flagged so the gate can say so,
+      // and not retried - the answer will not change.
+      const err = new Error('Wrong dashboard password'); err.unauthorized = true; throw err;
     }
     if (res.status === 403){
       // The Worker refused it. Almost always a model or method missing from its
@@ -1321,6 +1331,15 @@ async function paint(){
     else await renderToday();
   }catch(e){
     console.error('paint error', e);
+    if (e && e.unauthorized){
+      // The password stopped working (changed in the Worker, or the session
+      // was tampered with). Drop it and bring the gate back rather than
+      // leaving a dead screen.
+      forgetKey();
+      STATE.loading = false;
+      location.reload();
+      return;
+    }
     body.innerHTML = '<div class="card"><div class="err">Could not load the data.<br>'
       + esc(String(e && e.message || e).slice(0,160))+'<br><button onclick="paint()">Try again</button></div></div>';
   }finally{ STATE.loading = false; }
@@ -1348,73 +1367,75 @@ function init(){
   boot();
 }
 
-/* ---------- PASSWORD GATE ----------
-   Client-side gate: keeps casual visitors out of the dashboard UI. The stored
-   value is the SHA-256 of the password, never the password itself. Unlock is
-   remembered in sessionStorage, so it survives a refresh but clears when the
-   browser closes.
+/* ---------- PASSWORD GATE (checked by the Worker, not here) ----------
+   There is deliberately no hash in this file. An earlier version kept a
+   SHA-256 of the password here, which was published along with it and so
+   protected nothing: anyone could read the hash out of the page source.
 
-   NOTE: this gates the UI only. Anyone can read this file and see the hash, so
-   it is not an access control — the Worker's allowlist is. Keep both.
+   Now the password is sent as the X-Dash-Key header on every request and
+   compared against a Worker secret. The page never stores anything the visitor
+   could not already type, the Worker answers 401 when it does not match, and
+   wrong passwords are rejected server-side where the rejection counts.
 
-   TO SET THE PASSWORD: run this in any browser console and paste the result
-   into GATE_HASH below.
+   The typed value is held in memory and mirrored to sessionStorage so a
+   refresh does not ask again; it clears when the browser closes. It is
+   discarded the moment the Worker rejects it.                              */
+const GATE_STORE = 'bt_dash_key';
+try { DASH_KEY = sessionStorage.getItem(GATE_STORE) || null; } catch(e){ DASH_KEY = null; }
 
-     crypto.subtle.digest('SHA-256', new TextEncoder().encode('your password'))
-       .then(b => console.log(Array.from(new Uint8Array(b))
-         .map(x => x.toString(16).padStart(2,'0')).join('')));
-*/
-const GATE_HASH = '5a56a177fae1b31823ae3599b3752de6edc004e961eaffcd3dbbfd0ede0461f8';
-const GATE_KEY  = 'bt_dash_auth';
-
-async function sha256Hex(str){
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
-  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
-}
-function gateConfigured(){ return /^[0-9a-f]{64}$/.test(GATE_HASH); }
-function gateUnlocked(){
-  try { return gateConfigured() && sessionStorage.getItem(GATE_KEY) === GATE_HASH; } catch(e){ return false; }
+function gateEls(){
+  return {inp:document.getElementById('gatePass'), err:document.getElementById('gateErr'),
+          card:document.getElementById('gateCard'), form:document.getElementById('gateForm')};
 }
 function unlockDashboard(){
   const g = document.getElementById('gate');
   if (g) g.remove();
   init();
 }
+function forgetKey(){
+  DASH_KEY = null;
+  try { sessionStorage.removeItem(GATE_STORE); } catch(e){}
+}
+function gateFail(msg){
+  const {inp, err, card} = gateEls();
+  err.textContent = msg;
+  err.classList.add('show');
+  if (inp){ inp.value = ''; inp.focus(); }
+  if (card){ card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); }
+}
+/** Ask the Worker whether this key is good, by doing the real first call. */
+async function tryKey(){
+  UID = null;
+  await authenticate();
+  return true;
+}
 async function submitGate(ev){
   if (ev) ev.preventDefault();
-  const inp = document.getElementById('gatePass');
-  const err = document.getElementById('gateErr');
-  const card = document.getElementById('gateCard');
-  if (!gateConfigured()){
-    // Fail closed: an unset hash must never mean "let everyone in".
-    err.textContent = 'No password has been set for this dashboard yet.';
-    err.classList.add('show');
-    return;
-  }
-  const val = inp.value || '';
+  const {inp, err} = gateEls();
+  const val = (inp.value || '').trim();
   if (!val) return;
-  let hash = '';
-  try { hash = await sha256Hex(val); }
-  catch(e){ err.textContent = 'Secure hashing is unavailable in this browser.'; err.classList.add('show'); return; }
-  if (hash === GATE_HASH){
-    try { sessionStorage.setItem(GATE_KEY, GATE_HASH); } catch(e){}
+  err.classList.remove('show');
+  DASH_KEY = val;
+  try {
+    await tryKey();
+    try { sessionStorage.setItem(GATE_STORE, val); } catch(e){}
     unlockDashboard();
-  } else {
-    err.textContent = 'Incorrect password. Please try again.';
-    err.classList.add('show');
-    inp.value = ''; inp.focus();
-    card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+  } catch(e){
+    forgetKey();
+    gateFail(e && e.unauthorized
+      ? 'Incorrect password. Please try again.'
+      : 'Could not reach the dashboard service. Please try again.');
   }
 }
-function bootGate(){
-  if (gateUnlocked()){ unlockDashboard(); return; }   // already unlocked this session
-  document.getElementById('gateForm').addEventListener('submit', submitGate);
-  document.getElementById('gatePass').focus();
-  if (!gateConfigured()){
-    const err = document.getElementById('gateErr');
-    err.textContent = 'Set GATE_HASH in this file before use.';
-    err.classList.add('show');
+async function bootGate(){
+  const {form, inp} = gateEls();
+  form.addEventListener('submit', submitGate);
+  if (DASH_KEY){
+    // Remembered from earlier in this browser session - verify it still works.
+    try { await tryKey(); unlockDashboard(); return; }
+    catch(e){ forgetKey(); }
   }
+  inp.focus();
 }
 document.addEventListener('DOMContentLoaded', bootGate);
 </script>

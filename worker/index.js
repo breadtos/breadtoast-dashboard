@@ -26,6 +26,7 @@
    caller cannot narrow or widen which of the five companies it reads.
 
    SECRETS (set once, never in code or wrangler.toml):
+     wrangler secret put DASH_KEY    ->  the dashboard password
      wrangler secret put ODOO_URL    ->  https://breadtost.odoo.com
      wrangler secret put ODOO_DB     ->  breadtost-production-26863461
      wrangler secret put ODOO_USER   ->  almarzooqh@gmail.com
@@ -70,10 +71,13 @@ const MODELS = new Set([
 // would silently return HQ-only figures.
 const ALLOWED_COMPANY_IDS = [1, 2, 3, 4, 5];
 
+// X-Dash-Key must be listed here or the browser refuses to send it: a custom
+// header makes every request non-simple, so it is preflighted first and
+// dropped unless the preflight names it.
 const CORS = {
   'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Dash-Key',
   'Access-Control-Max-Age': '86400',
   'Vary': 'Origin',
 };
@@ -230,6 +234,18 @@ export default {
     }
     if (request.method !== 'POST') return deny('Method not allowed', 405);
     if (origin !== ALLOWED_ORIGIN) return deny('Origin not allowed', 403);
+
+    // ---- gate 1b: the dashboard password, checked here rather than in the page
+    // The page used to hold a SHA-256 of the password, which was published with
+    // it and so protected nothing. The secret now lives only in this Worker and
+    // the password is never stored anywhere the visitor can read. Applies to
+    // every POST, authenticate included, so no call is reachable without it.
+    // Missing secret fails CLOSED: an unconfigured Worker must not be an open one.
+    const dashKey = clean(env.DASH_KEY);
+    if (!dashKey) return deny('Dashboard key not configured', 500);
+    if (clean(request.headers.get('X-Dash-Key')) !== dashKey) {
+      return deny('Unauthorized', 401);
+    }
 
     // ---- gate 2: path ------------------------------------------------------
     const url = new URL(request.url);

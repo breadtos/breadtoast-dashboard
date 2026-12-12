@@ -4,7 +4,9 @@
 import worker from './index.js';
 
 const ORIGIN = 'https://breadtos.github.io';
+const DASH = 'test-dash-key';
 const ENV = {
+  DASH_KEY: DASH,
   ODOO_URL: 'https://breadtost.odoo.com',
   ODOO_DB: 'breadtost-production-26863461',
   ODOO_USER: 'owner@example.com',
@@ -32,9 +34,11 @@ function common(method) {
     S('__ODOO_DB__') + S('__ODOO_USER__') + S('__ODOO_PASS__') +
     `<param><value><struct></struct></value></param></params></methodCall>`;
 }
-const req = (path, body, { origin = ORIGIN, method = 'POST', noOrigin = false } = {}) => {
+const req = (path, body, { origin = ORIGIN, method = 'POST', noOrigin = false,
+                           key = DASH, noKey = false } = {}) => {
   const headers = {};
   if (!noOrigin) headers.Origin = origin;
+  if (!noKey) headers['X-Dash-Key'] = key;
   if (method !== 'GET') headers['Content-Type'] = 'text/xml';
   return new Request('https://w.example.com' + path, {
     method,
@@ -145,6 +149,58 @@ await check('too few params', '/xmlrpc/2/object',
   '<methodCall><methodName>execute_kw</methodName><params>' + S('db') + '</params></methodCall>',
   { status: 403 });
 await check('oversized body', '/xmlrpc/2/object', 'x'.repeat(300 * 1024), { status: 413 });
+
+console.log('\n--- dashboard key (the gate, now server-side) ---');
+await check('correct key is accepted', '/xmlrpc/2/object',
+  execKw('pos.order', 'search_read'), { status: 200 });
+await check('wrong key -> 401', '/xmlrpc/2/object',
+  execKw('pos.order', 'search_read'), { status: 401 }, { key: 'not-the-password' });
+await check('no X-Dash-Key header at all -> 401', '/xmlrpc/2/object',
+  execKw('pos.order', 'search_read'), { status: 401 }, { noKey: true });
+await check('empty key -> 401', '/xmlrpc/2/object',
+  execKw('pos.order', 'search_read'), { status: 401 }, { key: '' });
+await check('right Origin but no key -> still 401', '/xmlrpc/2/object',
+  execKw('pos.order', 'search_read'), { status: 401 }, { noKey: true, origin: ORIGIN });
+await check('authenticate also needs the key', '/xmlrpc/2/common',
+  common('authenticate'), { status: 401 }, { noKey: true });
+await check('version also needs the key', '/xmlrpc/2/common',
+  common('version'), { status: 401 }, { noKey: true });
+await check('key is checked BEFORE the allowlist', '/xmlrpc/2/object',
+  execKw('ir.config_parameter', 'write'), { status: 401 }, { key: 'wrong' });
+// Whitespace can reach a header; a BOM cannot (headers are ByteStrings), so the
+// BOM case is tested where it actually happens - on the secret, which wrangler
+// may have stored with one if PowerShell piped it in.
+await check('whitespace around the sent key is tolerated', '/xmlrpc/2/object',
+  execKw('pos.order', 'search_read'), { status: 200 }, { key: '  ' + DASH + ' ' });
+forwarded = null;
+const bomSecret = await worker.fetch(
+  req('/xmlrpc/2/object', execKw('pos.order', 'search_read')),
+  { ...ENV, DASH_KEY: '﻿' + DASH });
+const bomOk = bomSecret.status === 200;
+console.log(`  ${bomOk ? 'PASS' : 'FAIL'}  a DASH_KEY secret stored with a BOM still matches (status ${bomSecret.status})`);
+bomOk ? pass++ : fail++;
+await check('preflight still works without a key, and advertises the header',
+  '/xmlrpc/2/object', null,
+  { status: 204, test: (f, res) =>
+      /X-Dash-Key/i.test(res.headers.get('Access-Control-Allow-Headers') || '') },
+  { method: 'OPTIONS', noKey: true });
+
+// Fail closed: an unconfigured DASH_KEY must lock everyone out, never let them in.
+forwarded = null;
+const noDash = await worker.fetch(
+  req('/xmlrpc/2/object', execKw('pos.order', 'search_read')),
+  { ...ENV, DASH_KEY: undefined });
+const noDashOk = noDash.status === 500 && forwarded === null;
+console.log(`  ${noDashOk ? 'PASS' : 'FAIL'}  missing DASH_KEY -> 500, nothing forwarded (status ${noDash.status})`);
+noDashOk ? pass++ : fail++;
+
+// A rejected request must never reach Odoo.
+forwarded = null;
+await worker.fetch(
+  req('/xmlrpc/2/object', execKw('pos.order', 'search_read'), { key: 'wrong' }), ENV);
+const nothingSent = forwarded === null;
+console.log(`  ${nothingSent ? 'PASS' : 'FAIL'}  a 401 forwards nothing upstream`);
+nothingSent ? pass++ : fail++;
 
 console.log(`\n  ${pass} passed, ${fail} failed`);
 process.exitCode = fail ? 1 : 0;
