@@ -1,0 +1,20 @@
+name = "breadtoast-proxy"
+main = "index.js"
+compatibility_date = "2026-01-01"
+
+# No [vars] block on purpose.
+#
+# ODOO_URL, ODOO_DB, ODOO_USER and ODOO_PASS are Worker SECRETS, not vars:
+# anything in this file is committed to GitHub and readable in the Cloudflare
+# dashboard. Set them once, from the worker/ folder:
+#
+#   wrangler secret put ODOO_URL     ->  https://breadtost.odoo.com
+#   wrangler secret put ODOO_DB      ->  breadtost-production-26863461
+#   wrangler secret put ODOO_USER    ->  almarzooqh@gmail.com
+#   wrangler secret put ODOO_PASS    ->  <API key from Preferences > Account Security>
+#
+# Then:  wrangler deploy
+#
+# The ODOO_PASS key belongs to uid 2, a full administrator. The allowlist in
+# index.js is the only thing that keeps this proxy read-only, so review any
+# change to it as you would a change to a password.
