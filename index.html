@@ -440,6 +440,7 @@ function deltaHtml(cur, prev, note){
 function wd(ms){ return new Intl.DateTimeFormat('en-GB',{timeZone:TZ,weekday:'short'}).format(new Date(ms)); }
 function dLabel(ms){ return new Intl.DateTimeFormat('en-GB',{timeZone:TZ,weekday:'short',day:'numeric',month:'short'}).format(new Date(ms)); }
 function dShort(ms){ return new Intl.DateTimeFormat('en-GB',{timeZone:TZ,day:'numeric',month:'short'}).format(new Date(ms)); }
+function dFull(ms){ return new Intl.DateTimeFormat('en-GB',{timeZone:TZ,day:'numeric',month:'short',year:'numeric'}).format(new Date(ms)); }
 function mLabel(y,m){ return new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',month:'long',year:'numeric'}).format(new Date(Date.UTC(y,m-1,1))); }
 
 /* ---------- state ---------- */
@@ -690,10 +691,19 @@ async function money(){
    this - the showrooms carry it too (Cashier Budaiya, Cashier Sadad...), so it
    separates nothing. Nothing is hard-coded: whatever configs exist at the time
    are read from pos.config, so a new driver till appears on its own. */
-/* Tabs that work on a month or a custom range rather than a single day.
-   One definition, so adding a tab never leaves the arrows behind on one of
-   them - which is exactly what happened when Drivers was added. */
-const MONTHISH = t => t === 'month' || t === 'drivers' || t === 'customers';
+/* Two separate questions about a tab, which used to be muddled into one:
+
+   MONTHISH  - does it default to a whole month? Only Month does.
+   RANGEABLE - may a custom range stay on it when you switch tabs? Month,
+               Drivers and Customers may; Today and Money drop it.
+
+   Everything that is neither Money nor month-based is day-based, so Drivers
+   and Customers open on today with the ‹ › arrows stepping a day at a time,
+   while Custom still works on them. Keeping these as one definition each is
+   what stops the arrows going missing on a tab again. */
+const MONTHISH  = t => t === 'month';
+const RANGEABLE = t => t === 'month' || t === 'drivers' || t === 'customers';
+const DAYISH    = t => t === 'today' || t === 'drivers' || t === 'customers';
 
 const DRIVER_RE = /driver/i;
 function driverCfgIds(){
@@ -1041,7 +1051,8 @@ function rangeNow(){
   if (MONTHISH(STATE.tab)){ const f = bhMidnightUtcMs(STATE.mon.y, STATE.mon.m, 1);
     const nm = STATE.mon.m === 12 ? {y:STATE.mon.y+1,m:1} : {y:STATE.mon.y,m:STATE.mon.m+1};
     return {from:f, to:bhMidnightUtcMs(nm.y,nm.m,1), label:mLabel(STATE.mon.y,STATE.mon.m)}; }
-  return {from:STATE.day, to:STATE.day+DAY, label:dLabel(STATE.day)};
+  // Spelled out with the year, because this label heads the summary cards.
+  return {from:STATE.day, to:STATE.day+DAY, label:dFull(STATE.day)};
 }
 function lvlInvoiceLines(moveId, name){
   return async () => {
@@ -1668,7 +1679,7 @@ function paintHeader(){
   } else if (MONTHISH(STATE.tab)){
     d.innerHTML = '<button class="ar" id="pv">‹</button><span class="lbl">'+esc(mLabel(STATE.mon.y,STATE.mon.m))+'</span>'
                 + '<button class="ar" id="nx">›</button><button class="cust" id="cu">Custom</button>';
-  } else if (STATE.tab === 'today'){
+  } else if (DAYISH(STATE.tab)){
     d.innerHTML = '<button class="ar" id="pv">‹</button><span class="lbl">'+esc(STATE.day===todayMs?'Today':dLabel(STATE.day))+'</span>'
                 + '<button class="ar" id="nx">›</button><button class="cust" id="cu">Custom</button>';
   } else {
@@ -1711,7 +1722,9 @@ function applyRange(fromStr, toStr, label){
   const t = Date.parse(toStr   + 'T00:00:00Z') - TZ_OFFSET_MIN*60000 + DAY;
   if (isNaN(f) || isNaN(t) || t <= f) return;
   STATE.range = {from:f, to:t, label:label || (dShort(f)+' – '+dShort(t-DAY))};
-  STATE.tab = 'month';
+  // Stay where you are if this tab can show a range; only Today and Money,
+  // which cannot, hand you over to Month.
+  if (!RANGEABLE(STATE.tab)) STATE.tab = 'month';
   document.getElementById('pick').classList.remove('on');
   paint();
 }
@@ -1721,10 +1734,22 @@ function preset(k){
   if (k === 'yesterday') return applyRange(bhDateString(tm-DAY), bhDateString(tm-DAY), 'Yesterday');
   if (k === 'thisweek'){ const s = tm - dow*DAY; return applyRange(bhDateString(s), bhDateString(tm), 'This week'); }
   if (k === 'lastweek'){ const s = tm - (dow+7)*DAY; return applyRange(bhDateString(s), bhDateString(s+6*DAY), 'Last week'); }
-  if (k === 'thismonth'){ STATE.range = null; STATE.mon = {y:t.y,m:t.m}; STATE.tab = 'month';
-    document.getElementById('pick').classList.remove('on'); return paint(); }
-  if (k === 'lastmonth'){ let y=t.y,m=t.m-1; if(m<1){m=12;y--;} STATE.range=null; STATE.mon={y:y,m:m}; STATE.tab='month';
-    document.getElementById('pick').classList.remove('on'); return paint(); }
+  // A whole month means different things on different tabs. Month can simply
+  // move its month pointer; a day-based tab has no month pointer, so the same
+  // request has to become an explicit range or it would silently show one day.
+  const wholeMonth = (y, m, lbl) => {
+    if (MONTHISH(STATE.tab)){
+      STATE.range = null; STATE.mon = {y:y, m:m};
+      document.getElementById('pick').classList.remove('on');
+      return paint();
+    }
+    const first = bhMidnightUtcMs(y, m, 1);
+    const nxt = m === 12 ? {y:y+1, m:1} : {y:y, m:m+1};
+    const last = bhMidnightUtcMs(nxt.y, nxt.m, 1) - DAY;
+    return applyRange(bhDateString(first), bhDateString(last), lbl);
+  };
+  if (k === 'thismonth') return wholeMonth(t.y, t.m, 'This month');
+  if (k === 'lastmonth'){ let y=t.y, m=t.m-1; if(m<1){m=12;y--;} return wholeMonth(y, m, 'Last month'); }
 }
 async function paint(){
   if (STATE.loading) return;
@@ -1760,7 +1785,7 @@ async function paint(){
 }
 function go(tab){
   STATE.tab = tab;
-  if (!MONTHISH(tab)) STATE.range = null;
+  if (!RANGEABLE(tab)) STATE.range = null;
   const p = document.getElementById('pick'); if (p) p.classList.remove('on');
   closeSheet(); paint();
 }
