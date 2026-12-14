@@ -128,6 +128,11 @@ a{color:inherit;text-decoration:none}
 .li .a small{display:block;color:var(--mut);font-weight:400;font-size:11px}
 .li .q{color:var(--mut);font-size:11.5px;width:42px;text-align:right;flex:none}
 .li .b{font-weight:600;width:72px;text-align:right;flex:none}
+/* column headings, and the little word under each figure that says what it is */
+.lih{border-bottom:1px solid var(--line);padding-bottom:6px;cursor:default}
+.lih .a,.lih .b,.lih .q{font-size:10px;font-weight:700;color:var(--mut);letter-spacing:.3px;text-transform:uppercase}
+.li .b small,.li .q small{display:block;font-size:9px;color:var(--mut);font-weight:400;
+  letter-spacing:.2px;text-transform:none;margin-top:1px}
 .tag{font-size:10px;font-weight:600;border-radius:5px;padding:1px 6px;background:#F3E3C2;color:var(--warn);margin-left:6px;white-space:nowrap}
 .tag.r{background:#F4D9D6;color:var(--bad)}
 .tag.g{background:#DCEFE0;color:var(--good)}
@@ -142,7 +147,7 @@ a{color:inherit;text-decoration:none}
 /* ---------- bottom nav ---------- */
 .nav{position:fixed;bottom:0;left:0;right:0;z-index:50;background:var(--card);border-top:1px solid var(--line);
   display:flex;padding:9px 0 max(13px,env(safe-area-inset-bottom));max-width:480px;margin:0 auto}
-.nav button{flex:1;text-align:center;font-size:11.5px;color:var(--mut);font-weight:500;background:none;border:0;
+.nav button{flex:1;text-align:center;font-size:10.5px;color:var(--mut);font-weight:500;background:none;border:0;
   font-family:inherit;cursor:pointer;padding:2px 0}
 .nav button b{display:block;font-size:16px;margin-bottom:1px;font-weight:400}
 .nav button.on{color:var(--acc);font-weight:700}
@@ -258,6 +263,7 @@ a{color:inherit;text-decoration:none}
   <div class="nav">
     <button data-tab="today" class="on"><b>◉</b>Today</button>
     <button data-tab="drivers"><b>⇢</b>Drivers</button>
+    <button data-tab="customers"><b>◫</b>Customers</button>
     <button data-tab="month"><b>▤</b>Month</button>
     <button data-tab="money"><b>⇄</b>Money</button>
   </div>
@@ -684,6 +690,11 @@ async function money(){
    this - the showrooms carry it too (Cashier Budaiya, Cashier Sadad...), so it
    separates nothing. Nothing is hard-coded: whatever configs exist at the time
    are read from pos.config, so a new driver till appears on its own. */
+/* Tabs that work on a month or a custom range rather than a single day.
+   One definition, so adding a tab never leaves the arrows behind on one of
+   them - which is exactly what happened when Drivers was added. */
+const MONTHISH = t => t === 'month' || t === 'drivers' || t === 'customers';
+
 const DRIVER_RE = /driver/i;
 function driverCfgIds(){
   const co = branchCo();
@@ -1027,7 +1038,7 @@ function drawSheet(){
 /* ---------- reusable drill levels ---------- */
 function rangeNow(){
   if (STATE.range) return {from:STATE.range.from, to:STATE.range.to, label:STATE.range.label};
-  if (STATE.tab === 'month' || STATE.tab === 'drivers'){ const f = bhMidnightUtcMs(STATE.mon.y, STATE.mon.m, 1);
+  if (MONTHISH(STATE.tab)){ const f = bhMidnightUtcMs(STATE.mon.y, STATE.mon.m, 1);
     const nm = STATE.mon.m === 12 ? {y:STATE.mon.y+1,m:1} : {y:STATE.mon.y,m:STATE.mon.m+1};
     return {from:f, to:bhMidnightUtcMs(nm.y,nm.m,1), label:mLabel(STATE.mon.y,STATE.mon.m)}; }
   return {from:STATE.day, to:STATE.day+DAY, label:dLabel(STATE.day)};
@@ -1263,38 +1274,9 @@ async function renderMonth(){
        + '<div class="q">×'+f0(p.qty)+'</div><div class="b">'+f0(p.amount)+'</div></div>').join('')
        : '<div class="sh-empty">No sales.</div>')
      + '</div>';
-  /* ---- wholesale on credit, cash from the vans, and branch scrap ---- */
-  const [whole, van, bscrap] = await Promise.all([
-    wholesaleCustomers(r.from, cmpTo),
-    vanCustomers(r.from, cmpTo),
-    (await loadConfigs(), scrapData(r.from, cmpTo, 'internal', showroomCfgIds()))
-  ]);
-
-  const wTot = whole.reduce((a,c) => ({inv:a.inv+c.inv, cn:a.cn+c.cn, net:a.net+c.net, n:a.n+c.n}),
-                            {inv:0, cn:0, net:0, n:0});
-  h += '<div class="h"><span>Wholesale customers (credit)</span><a>invoices · credit notes · net</a></div><div class="card">'
-     + (whole.length ? whole.slice(0,15).map(c =>
-         '<div class="li" data-wc="'+c.id+'"><div class="a">'+esc(c.name)
-         + '<small>'+c.n+' document'+(c.n===1?'':'s')+(c.cn?' · '+f3(c.cn)+' credited':'')+'</small></div>'
-         + '<div class="q">'+f0(c.inv)+'</div><div class="b">'+f0(c.net)+'</div>'
-         + '<span class="chev">›</span></div>').join('')
-       : '<div class="sh-empty">No invoices in this period.</div>')
-     + (whole.length ? '<div class="li total" style="border-top:1px solid var(--line);margin-top:4px">'
-         + '<div class="a"><b>TOTAL</b><small>'+whole.length+' customers · '+wTot.n+' documents</small></div>'
-         + '<div class="q">'+f0(wTot.inv)+'</div><div class="b">'+f0(wTot.net)+'</div></div>' : '')
-     + '</div>';
-
-  const vTot = van.reduce((s,c) => s + c.amount, 0);
-  h += '<div class="h"><span>Cash customers (van)</span><a>paid on delivery · apps excluded</a></div><div class="card">'
-     + (van.length ? van.slice(0,15).map(c =>
-         '<div class="li" data-vc="'+c.id+'"><div class="a">'+esc(c.name)
-         + '<small>'+f0(c.orders)+' orders</small></div>'
-         + '<div class="b">'+f3(c.amount)+'</div><span class="chev">›</span></div>').join('')
-       : '<div class="sh-empty">No van sales to named customers.</div>')
-     + (van.length ? '<div class="li total" style="border-top:1px solid var(--line);margin-top:4px">'
-         + '<div class="a"><b>TOTAL</b><small>'+van.length+' groceries</small></div>'
-         + '<div class="b">'+f0(vTot)+'</div></div>' : '')
-     + '</div>';
+  /* Wholesale and van customers have their own tab now; branch scrap stays here. */
+  await loadConfigs();
+  const bscrap = await scrapData(r.from, cmpTo, 'internal', showroomCfgIds());
 
   const bsRows = Object.keys(bscrap.byCfg).map(cid => ({
     cfg:+cid, name:(CFGS[cid] ? CFGS[cid].name : '—'),
@@ -1316,17 +1298,6 @@ async function renderMonth(){
 
   h += '<div class="upd">Updated '+fmtClock(new Date().toISOString().slice(0,19).replace('T',' '))+'</div>';
   body.innerHTML = h;
-
-  body.querySelectorAll('[data-wc]').forEach(el => el.onclick = () => {
-    const id = +el.dataset.wc, c = whole.find(x => x.id === id);
-    pushSheet(lvlInvoices(c.name, [['partner_id','=',id]],
-      r.label+' · invoiced '+f3(c.inv)+' · credited '+f3(c.cn)+' · net '+f3(c.net)));
-  });
-  body.querySelectorAll('[data-vc]').forEach(el => el.onclick = () => {
-    const id = +el.dataset.vc, c = van.find(x => x.id === id);
-    pushSheet(lvlPosOrders(c.name, [['partner_id','=',id]],
-      r.label+' · '+f0(c.orders)+' orders paid on delivery'));
-  });
 
   document.getElementById('k-sales').onclick = () => pushSheet(async () => {
     const rows = [
@@ -1411,18 +1382,20 @@ async function renderDrivers(){
   /* One row per driver. Two figures, both tappable: the detail lives in the
      sheets rather than on the row, so the list stays readable on a phone
      however many drivers are out. */
-  h += '<div class="h"><span>Drivers</span><a>tap a figure</a></div><div class="card">'
+  h += '<div class="h"><span>Drivers</span><a>tap a figure · ' + CUR + '</a></div><div class="card">'
+     + '<div class="li lih"><div class="a">Driver</div>'
+     + '<div class="b">Sales</div><div class="b">Replaced</div></div>'
      + drivers.map(d =>
          '<div class="li" style="cursor:default">'
          + '<div class="a">' + esc(d.driver || d.till)
          + '<small>' + esc(d.till) + ' · ' + esc(d.branch) + '</small></div>'
-         + '<div class="b tap" data-sales="' + d.cfg + '">' + f0(d.sales) + '</div>'
+         + '<div class="b tap" data-sales="' + d.cfg + '">' + f0(d.sales)
+         + '<small>sales</small></div>'
          + '<div class="b tap" data-repl="' + d.cfg + '" style="color:'
-         + (d.repl ? 'var(--bad)' : 'var(--mut)') + '">' + f3(d.repl) + '</div>'
+         + (d.repl ? 'var(--bad)' : 'var(--mut)') + '">' + f3(d.repl)
+         + '<small>replacement</small></div>'
          + '</div>').join('')
-     + '</div>'
-     + '<div class="note">Left figure is sales, right figure is replacements. '
-     + 'Tap either to see it broken down by grocery.</div>';
+     + '</div>';
   body.innerHTML = h;
 
   const partsOf = d => Object.values(d.byPartner)
@@ -1493,6 +1466,82 @@ function lvlReplacementProducts(d, p, rr){
       rows:Object.values(byProd).sort((a,b) => b.amount - a.amount)
         .map(v => ({label:v.label, qty:'×' + f0(v.qty), amount:v.amount}))};
   };
+}
+
+/* ======================= RENDER: CUSTOMERS ======================= */
+async function renderCustomers(){
+  const body = document.getElementById('body');
+  const r = rangeNow();
+  const [whole, van] = await Promise.all([
+    wholesaleCustomers(r.from, r.to),
+    vanCustomers(r.from, r.to)
+  ]);
+  const T = whole.reduce((a,c) => ({inv:a.inv+c.inv, cn:a.cn+c.cn, net:a.net+c.net, n:a.n+c.n}),
+                         {inv:0, cn:0, net:0, n:0});
+  const vTot = van.reduce((s,c) => s + c.amount, 0);
+  const vOrders = van.reduce((s,c) => s + c.orders, 0);
+  let h = '';
+
+  h += '<div class="card"><div class="lab">Wholesale on credit · ' + esc(r.label)
+     + ' · ' + esc(branchLabel()) + '</div>'
+     + '<div class="big">' + f0(T.net) + '<small>' + CUR + '</small></div>'
+     + '<div class="sub">Invoices <b>' + f3(T.inv) + '</b> · Credit notes <b>' + f3(T.cn)
+     + '</b> · ' + whole.length + ' customer' + (whole.length === 1 ? '' : 's')
+     + ' · ' + T.n + ' documents</div></div>';
+
+  h += '<div class="h"><span>Wholesale customers</span><a>tap a figure · ' + CUR + '</a></div><div class="card">'
+     + '<div class="li lih"><div class="a">Customer</div><div class="b">Invoices</div>'
+     + '<div class="b">Credited</div><div class="b">Net</div></div>'
+     + (whole.length ? whole.map(c =>
+         '<div class="li" style="cursor:default"><div class="a">' + esc(c.name)
+         + '<small>' + c.n + ' document' + (c.n === 1 ? '' : 's') + '</small></div>'
+         + '<div class="b tap" data-cinv="' + c.id + '">' + f0(c.inv) + '<small>invoices</small></div>'
+         + '<div class="b tap" data-ccn="' + c.id + '" style="color:'
+         + (c.cn ? 'var(--bad)' : 'var(--mut)') + '">' + f3(c.cn) + '<small>credit notes</small></div>'
+         + '<div class="b tap" data-cnet="' + c.id + '">' + f0(c.net) + '<small>net</small></div></div>').join('')
+         + '<div class="li" style="border-top:1px solid var(--line);cursor:default">'
+         + '<div class="a"><b>TOTAL</b><small>' + T.n + ' documents</small></div>'
+         + '<div class="b">' + f0(T.inv) + '</div><div class="b">' + f3(T.cn) + '</div>'
+         + '<div class="b">' + f0(T.net) + '</div></div>'
+       : '<div class="sh-empty">No invoices in this period.</div>')
+     + '</div>';
+
+  h += '<div class="h"><span>Cash customers (van)</span><a>paid on delivery · apps excluded</a></div><div class="card">'
+     + '<div class="li lih"><div class="a">Customer</div><div class="q">Orders</div>'
+     + '<div class="b">Amount</div></div>'
+     + (van.length ? van.map(c =>
+         '<div class="li" data-vc="' + c.id + '"><div class="a">' + esc(c.name) + '</div>'
+         + '<div class="q">' + f0(c.orders) + '</div>'
+         + '<div class="b">' + f3(c.amount) + '</div><span class="chev">›</span></div>').join('')
+         + '<div class="li" style="border-top:1px solid var(--line);cursor:default">'
+         + '<div class="a"><b>TOTAL</b><small>' + van.length + ' groceries</small></div>'
+         + '<div class="q">' + f0(vOrders) + '</div><div class="b">' + f0(vTot) + '</div></div>'
+       : '<div class="sh-empty">No van sales to named customers.</div>')
+     + '</div>';
+  body.innerHTML = h;
+
+  const find = id => whole.find(x => x.id === id);
+  body.querySelectorAll('[data-cinv]').forEach(el => el.onclick = () => {
+    const c = find(+el.dataset.cinv);
+    pushSheet(lvlInvoices(c.name, [['partner_id','=',c.id], ['move_type','=','out_invoice']],
+      r.label + ' · invoices · ' + f3(c.inv) + ' ' + CUR));
+  });
+  body.querySelectorAll('[data-ccn]').forEach(el => el.onclick = () => {
+    const c = find(+el.dataset.ccn);
+    if (!c.cn) return;
+    pushSheet(lvlInvoices(c.name, [['partner_id','=',c.id], ['move_type','=','out_refund']],
+      r.label + ' · credit notes · ' + f3(c.cn) + ' ' + CUR));
+  });
+  body.querySelectorAll('[data-cnet]').forEach(el => el.onclick = () => {
+    const c = find(+el.dataset.cnet);
+    pushSheet(lvlInvoices(c.name, [['partner_id','=',c.id]],
+      r.label + ' · invoices and credit notes · net ' + f3(c.net) + ' ' + CUR));
+  });
+  body.querySelectorAll('[data-vc]').forEach(el => el.onclick = () => {
+    const c = van.find(x => x.id === +el.dataset.vc);
+    pushSheet(lvlPosOrders(c.name, [['partner_id','=',c.id]],
+      r.label + ' · ' + f0(c.orders) + ' orders paid on delivery'));
+  });
 }
 
 /* ======================= RENDER: MONEY ======================= */
@@ -1616,7 +1665,7 @@ function paintHeader(){
   if (STATE.range){
     d.innerHTML = '<button class="ar" id="pv">‹</button><span class="lbl">'+esc(STATE.range.label)+'</span>'
                 + '<button class="ar" id="nx">›</button><button class="cust on" id="cu">Custom</button>';
-  } else if (STATE.tab === 'month' || STATE.tab === 'drivers'){
+  } else if (MONTHISH(STATE.tab)){
     d.innerHTML = '<button class="ar" id="pv">‹</button><span class="lbl">'+esc(mLabel(STATE.mon.y,STATE.mon.m))+'</span>'
                 + '<button class="ar" id="nx">›</button><button class="cust" id="cu">Custom</button>';
   } else if (STATE.tab === 'today'){
@@ -1638,7 +1687,7 @@ function step(dir){
     const span = STATE.range.to - STATE.range.from;
     STATE.range = {from:STATE.range.from + dir*span, to:STATE.range.to + dir*span, label:'custom range'};
     STATE.range.label = dShort(STATE.range.from)+' – '+dShort(STATE.range.to-DAY);
-  } else if (STATE.tab === 'month' || STATE.tab === 'drivers'){
+  } else if (MONTHISH(STATE.tab)){
     let y = STATE.mon.y, m = STATE.mon.m + dir;
     if (m > 12){ m = 1; y++; } if (m < 1){ m = 12; y--; }
     STATE.mon = {y:y, m:m};
@@ -1691,6 +1740,7 @@ async function paint(){
     await loadConfigs();
     if (STATE.tab === 'money') await renderMoney();
     else if (STATE.tab === 'drivers') await renderDrivers();
+    else if (STATE.tab === 'customers') await renderCustomers();
     else if (STATE.tab === 'month' || STATE.range) await renderMonth();
     else await renderToday();
   }catch(e){
@@ -1710,7 +1760,7 @@ async function paint(){
 }
 function go(tab){
   STATE.tab = tab;
-  if (tab !== 'month' && tab !== 'drivers') STATE.range = null;
+  if (!MONTHISH(tab)) STATE.range = null;
   const p = document.getElementById('pick'); if (p) p.classList.remove('on');
   closeSheet(); paint();
 }
