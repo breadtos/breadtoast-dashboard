@@ -1590,7 +1590,7 @@ function paintHeader(){
   if (STATE.range){
     d.innerHTML = '<button class="ar" id="pv">‹</button><span class="lbl">'+esc(STATE.range.label)+'</span>'
                 + '<button class="ar" id="nx">›</button><button class="cust on" id="cu">Custom</button>';
-  } else if (STATE.tab === 'month'){
+  } else if (STATE.tab === 'month' || STATE.tab === 'drivers'){
     d.innerHTML = '<button class="ar" id="pv">‹</button><span class="lbl">'+esc(mLabel(STATE.mon.y,STATE.mon.m))+'</span>'
                 + '<button class="ar" id="nx">›</button><button class="cust" id="cu">Custom</button>';
   } else if (STATE.tab === 'today'){
