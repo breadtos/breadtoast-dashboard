@@ -150,6 +150,28 @@ await check('too few params', '/xmlrpc/2/object',
   { status: 403 });
 await check('oversized body', '/xmlrpc/2/object', 'x'.repeat(300 * 1024), { status: 413 });
 
+console.log('\n--- scrap models (drivers + branch scrap) ---');
+await check('pos.product.scrap search_read', '/xmlrpc/2/object',
+  execKw('pos.product.scrap', 'search_read'), { status: 200 });
+await check('pos.product.scrap read_group', '/xmlrpc/2/object',
+  execKw('pos.product.scrap', 'read_group'), { status: 200 });
+await check('pos.product.scrap.line search_read', '/xmlrpc/2/object',
+  execKw('pos.product.scrap.line', 'search_read'), { status: 200 });
+await check('pos.product.scrap.line read_group', '/xmlrpc/2/object',
+  execKw('pos.product.scrap.line', 'read_group'), { status: 200 });
+await check('pos.product.scrap search_count', '/xmlrpc/2/object',
+  execKw('pos.product.scrap', 'search_count'), { status: 200 });
+await check('scrap WRITE blocked', '/xmlrpc/2/object',
+  execKw('pos.product.scrap', 'write'), { status: 403 });
+await check('scrap CREATE blocked', '/xmlrpc/2/object',
+  execKw('pos.product.scrap', 'create'), { status: 403 });
+await check('scrap UNLINK blocked', '/xmlrpc/2/object',
+  execKw('pos.product.scrap', 'unlink'), { status: 403 });
+await check('scrap line WRITE blocked', '/xmlrpc/2/object',
+  execKw('pos.product.scrap.line', 'write'), { status: 403 });
+await check('stock.scrap is NOT allowed (different model)', '/xmlrpc/2/object',
+  execKw('stock.scrap', 'search_read'), { status: 403 });
+
 console.log('\n--- dashboard key (the gate, now server-side) ---');
 await check('correct key is accepted', '/xmlrpc/2/object',
   execKw('pos.order', 'search_read'), { status: 200 });

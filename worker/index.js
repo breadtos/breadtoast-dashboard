@@ -64,6 +64,11 @@ const MODELS = new Set([
   'pos.payment.method',
   'res.company',
   'res.users',
+  // Driver replacements and branch scrap. One model carries both: the required
+  // scrap_type field is 'replacement' or 'internal', so the dashboard reads
+  // that rather than guessing from the till's name.
+  'pos.product.scrap',
+  'pos.product.scrap.line',
 ]);
 
 // The five Bread Toast companies. Forced into every execute_kw context so the

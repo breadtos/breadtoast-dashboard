@@ -257,6 +257,7 @@ a{color:inherit;text-decoration:none}
 
   <div class="nav">
     <button data-tab="today" class="on"><b>◉</b>Today</button>
+    <button data-tab="drivers"><b>⇢</b>Drivers</button>
     <button data-tab="month"><b>▤</b>Month</button>
     <button data-tab="money"><b>⇄</b>Money</button>
   </div>
@@ -678,6 +679,164 @@ async function money(){
     amount:p.amount, date:p.date, memo:p.memo||''}))};
 }
 
+/* ======================= DRIVERS, SCRAP, WHOLESALE ======================= */
+/* A till is a driver till by its NAME. basic_employee_ids cannot be used for
+   this - the showrooms carry it too (Cashier Budaiya, Cashier Sadad...), so it
+   separates nothing. Nothing is hard-coded: whatever configs exist at the time
+   are read from pos.config, so a new driver till appears on its own. */
+const DRIVER_RE = /driver/i;
+function driverCfgIds(){
+  const co = branchCo();
+  return Object.keys(CFGS || {}).map(Number)
+    .filter(id => CFGS[id].driver && (!co || CFGS[id].co === co));
+}
+function showroomCfgIds(){
+  const co = branchCo();
+  return Object.keys(CFGS || {}).map(Number)
+    .filter(id => !CFGS[id].driver && (!co || CFGS[id].co === co));
+}
+
+/* Replacements and branch scrap are the same model. The required scrap_type
+   field says which: 'replacement' or 'internal'. Reading that field is safer
+   than inferring it from the till - the showrooms have booked a replacement
+   before, and that one record belongs in the replacement figure, not the
+   scrap figure. */
+async function scrapData(from, to, type, cfgIds){
+  const empty = {heads:[], lines:[], byCfg:{}, byCfgPartner:{}, byProduct:{}, total:0};
+  if (!cfgIds.length) return empty;
+  const heads = await searchRead('pos.product.scrap',
+    [['scrap_type','=',type], ['config_id','in',cfgIds],
+     ['date','>=',odooDT(from)], ['date','<',odooDT(to)]],
+    ['config_id','partner_id','employee_id','date'], {limit:5000});
+  if (!heads.length) return empty;
+  const hmap = {};
+  heads.forEach(h => { hmap[h.id] = h; });
+  const lines = await searchRead('pos.product.scrap.line',
+    [['scrap_id','in',heads.map(h => h.id)]],
+    ['scrap_id','product_id','quantity','total_price','partner_id'], {limit:20000});
+
+  const byCfg = {}, byCfgPartner = {}, byProduct = {};
+  let total = 0;
+  lines.forEach(l => {
+    const h = hmap[l.scrap_id ? l.scrap_id[0] : 0];
+    if (!h) return;
+    const cid = h.config_id ? h.config_id[0] : 0;
+    const pr = l.partner_id || h.partner_id;
+    const pid = pr ? pr[0] : 0, pname = pr ? pr[1] : '(no customer)';
+    const amt = l.total_price || 0;
+    total += amt;
+    byCfg[cid] = byCfg[cid] || {amount:0, lines:0, emp:{}};
+    byCfg[cid].amount += amt; byCfg[cid].lines++;
+    if (h.employee_id) byCfg[cid].emp[h.employee_id[1]] = (byCfg[cid].emp[h.employee_id[1]]||0) + 1;
+    const key = cid + '|' + pid;
+    byCfgPartner[key] = byCfgPartner[key] || {cfg:cid, id:pid, name:pname, amount:0, lines:0};
+    byCfgPartner[key].amount += amt; byCfgPartner[key].lines++;
+    const prod = l.product_id ? l.product_id[1] : '—';
+    byProduct[prod] = byProduct[prod] || {name:stripCode(prod), qty:0, amount:0};
+    byProduct[prod].qty += l.quantity || 0;
+    byProduct[prod].amount += amt;
+  });
+  return {heads, lines, byCfg, byCfgPartner, byProduct, total:+total.toFixed(3)};
+}
+
+function posDomFor(cfgIds, from, to){
+  return [['date_order','>=',odooDT(from)], ['date_order','<',odooDT(to)],
+          ['state','in',POS_STATES], ['config_id','in',cfgIds]];
+}
+
+async function driversData(from, to){
+  await loadConfigs();
+  const ids = driverCfgIds();
+  if (!ids.length) return [];
+  const [perCfg, todayCfg, repl] = await Promise.all([
+    readGroup('pos.order', posDomFor(ids, from, to), ['amount_total'], ['config_id','partner_id']),
+    readGroup('pos.order', posDomFor(ids, todayMs, todayMs + DAY), ['amount_total'], ['config_id']),
+    scrapData(from, to, 'replacement', ids)
+  ]);
+  const drv = {};
+  ids.forEach(id => {
+    drv[id] = {cfg:id, till:CFGS[id].name, branch:companyName(CFGS[id].co),
+               sales:0, orders:0, today:0, repl:0, driver:'', byPartner:{}};
+  });
+  perCfg.forEach(r => {
+    const cid = r.config_id ? r.config_id[0] : 0;
+    if (!drv[cid]) return;
+    const amt = r.amount_total || 0, n = r.__count || 0;
+    drv[cid].sales += amt; drv[cid].orders += n;
+    const p = r.partner_id;
+    const pid = p ? p[0] : 0, nm = p ? p[1] : '(walk-in)';
+    const b = drv[cid].byPartner[pid] = drv[cid].byPartner[pid] || {id:pid, name:nm, sales:0, orders:0, repl:0};
+    b.sales += amt; b.orders += n;
+  });
+  todayCfg.forEach(r => {
+    const cid = r.config_id ? r.config_id[0] : 0;
+    if (drv[cid]) drv[cid].today = r.amount_total || 0;
+  });
+  Object.keys(repl.byCfg).forEach(cid => {
+    if (!drv[cid]) return;
+    drv[cid].repl = repl.byCfg[cid].amount;
+    // The driver's own name, taken from the employee on the replacement
+    // records. hr.employee is not readable through the proxy, so the till
+    // name stands in when a driver booked no replacements in the period.
+    const emp = repl.byCfg[cid].emp;
+    const best = Object.keys(emp).sort((a,b) => emp[b] - emp[a])[0];
+    if (best) drv[cid].driver = best;
+  });
+  Object.values(repl.byCfgPartner).forEach(v => {
+    const d = drv[v.cfg];
+    if (!d) return;
+    const b = d.byPartner[v.id] = d.byPartner[v.id] || {id:v.id, name:v.name, sales:0, orders:0, repl:0};
+    b.repl += v.amount;
+  });
+  return Object.values(drv)
+    .filter(d => Math.abs(d.sales) > 0.0005 || Math.abs(d.repl) > 0.0005)   // hide idle tills
+    .sort((a,b) => b.sales - a.sales);
+}
+let COMPANIES = null;
+function companyName(id){ return (COMPANIES && COMPANIES[id]) || ''; }
+async function loadCompanies(){
+  if (COMPANIES) return COMPANIES;
+  const rows = await searchRead('res.company', [], ['name'], {limit:20});
+  COMPANIES = {};
+  rows.forEach(r => { COMPANIES[r.id] = r.name; });
+  return COMPANIES;
+}
+
+/* Wholesale, per customer: what was invoiced, what came back as credit notes,
+   and the net of the two. This is sales on credit, not money owed - a customer
+   who has since paid still counts here. */
+async function wholesaleCustomers(from, to){
+  const rows = await searchRead('account.move', whlDom(from, to),
+    ['partner_id','move_type','amount_total_signed'], {limit:6000});
+  const by = {};
+  rows.forEach(r => {
+    const id = r.partner_id ? r.partner_id[0] : 0;
+    const nm = r.partner_id ? r.partner_id[1] : '(no customer)';
+    const c = by[id] = by[id] || {id, name:nm, inv:0, cn:0, n:0};
+    const v = r.amount_total_signed || 0;
+    if (r.move_type === 'out_refund') c.cn += Math.abs(v); else c.inv += v;
+    c.n++;
+  });
+  return Object.values(by).map(c => ({...c, net:c.inv - c.cn}))
+    .sort((a,b) => b.net - a.net);
+}
+
+/* Cash customers: groceries the vans sell to and collect from on the spot.
+   The delivery apps also carry a partner, so they are excluded by name - they
+   are a channel of their own, not a customer. */
+const AGGREGATOR_RE = /talabat|jahez|keeta|ahlan/i;
+async function vanCustomers(from, to){
+  await loadConfigs();
+  const dom = [['date_order','>=',odooDT(from)], ['date_order','<',odooDT(to)],
+               ['state','in',POS_STATES], ['partner_id','!=',false]];
+  if (branchCo()) dom.push(['config_id','in',cfgIds('all')]);
+  const rows = await readGroup('pos.order', dom, ['amount_total'], ['partner_id']);
+  return rows.filter(r => r.partner_id && !AGGREGATOR_RE.test(r.partner_id[1] || ''))
+    .map(r => ({id:r.partner_id[0], name:r.partner_id[1],
+                amount:r.amount_total || 0, orders:r.__count || 0}))
+    .sort((a,b) => b.amount - a.amount);
+}
+
 /* ---------- XML-RPC ENCODER ---------- */
 function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 function xmlVal(v){
@@ -870,7 +1029,7 @@ function drawSheet(){
 /* ---------- reusable drill levels ---------- */
 function rangeNow(){
   if (STATE.range) return {from:STATE.range.from, to:STATE.range.to, label:STATE.range.label};
-  if (STATE.tab === 'month'){ const f = bhMidnightUtcMs(STATE.mon.y, STATE.mon.m, 1);
+  if (STATE.tab === 'month' || STATE.tab === 'drivers'){ const f = bhMidnightUtcMs(STATE.mon.y, STATE.mon.m, 1);
     const nm = STATE.mon.m === 12 ? {y:STATE.mon.y+1,m:1} : {y:STATE.mon.y,m:STATE.mon.m+1};
     return {from:f, to:bhMidnightUtcMs(nm.y,nm.m,1), label:mLabel(STATE.mon.y,STATE.mon.m)}; }
   return {from:STATE.day, to:STATE.day+DAY, label:dLabel(STATE.day)};
@@ -1106,8 +1265,70 @@ async function renderMonth(){
        + '<div class="q">×'+f0(p.qty)+'</div><div class="b">'+f0(p.amount)+'</div></div>').join('')
        : '<div class="sh-empty">No sales.</div>')
      + '</div>';
+  /* ---- wholesale on credit, cash from the vans, and branch scrap ---- */
+  const [whole, van, bscrap] = await Promise.all([
+    wholesaleCustomers(r.from, cmpTo),
+    vanCustomers(r.from, cmpTo),
+    (await loadConfigs(), scrapData(r.from, cmpTo, 'internal', showroomCfgIds()))
+  ]);
+
+  const wTot = whole.reduce((a,c) => ({inv:a.inv+c.inv, cn:a.cn+c.cn, net:a.net+c.net, n:a.n+c.n}),
+                            {inv:0, cn:0, net:0, n:0});
+  h += '<div class="h"><span>Wholesale customers (credit)</span><a>invoices · credit notes · net</a></div><div class="card">'
+     + (whole.length ? whole.slice(0,15).map(c =>
+         '<div class="li" data-wc="'+c.id+'"><div class="a">'+esc(c.name)
+         + '<small>'+c.n+' document'+(c.n===1?'':'s')+(c.cn?' · '+f3(c.cn)+' credited':'')+'</small></div>'
+         + '<div class="q">'+f0(c.inv)+'</div><div class="b">'+f0(c.net)+'</div>'
+         + '<span class="chev">›</span></div>').join('')
+       : '<div class="sh-empty">No invoices in this period.</div>')
+     + (whole.length ? '<div class="li total" style="border-top:1px solid var(--line);margin-top:4px">'
+         + '<div class="a"><b>TOTAL</b><small>'+whole.length+' customers · '+wTot.n+' documents</small></div>'
+         + '<div class="q">'+f0(wTot.inv)+'</div><div class="b">'+f0(wTot.net)+'</div></div>' : '')
+     + '</div>';
+
+  const vTot = van.reduce((s,c) => s + c.amount, 0);
+  h += '<div class="h"><span>Cash customers (van)</span><a>paid on delivery · apps excluded</a></div><div class="card">'
+     + (van.length ? van.slice(0,15).map(c =>
+         '<div class="li" data-vc="'+c.id+'"><div class="a">'+esc(c.name)
+         + '<small>'+f0(c.orders)+' orders</small></div>'
+         + '<div class="b">'+f3(c.amount)+'</div><span class="chev">›</span></div>').join('')
+       : '<div class="sh-empty">No van sales to named customers.</div>')
+     + (van.length ? '<div class="li total" style="border-top:1px solid var(--line);margin-top:4px">'
+         + '<div class="a"><b>TOTAL</b><small>'+van.length+' groceries</small></div>'
+         + '<div class="b">'+f0(vTot)+'</div></div>' : '')
+     + '</div>';
+
+  const bsRows = Object.keys(bscrap.byCfg).map(cid => ({
+    cfg:+cid, name:(CFGS[cid] ? CFGS[cid].name : '—'),
+    amount:bscrap.byCfg[cid].amount, lines:bscrap.byCfg[cid].lines
+  })).sort((a,b) => b.amount - a.amount);
+  const topProd = Object.values(bscrap.byProduct).sort((a,b) => b.amount - a.amount).slice(0,5);
+  h += '<div class="h"><span>Branch scrap</span><a>showroom tills · internal</a></div><div class="card">'
+     + (bsRows.length ? bsRows.map(b =>
+         '<div class="li"><div class="a">'+esc(b.name)+'<small>'+b.lines+' lines</small></div>'
+         + '<div class="b">'+f3(b.amount)+'</div></div>').join('')
+         + '<div class="li total" style="border-top:1px solid var(--line);margin-top:4px">'
+         + '<div class="a"><b>TOTAL</b></div><div class="b">'+f3(bscrap.total)+'</div></div>'
+       : '<div class="sh-empty">No branch scrap in this period.</div>')
+     + '</div>'
+     + (topProd.length ? '<div class="h"><span>Most scrapped products</span><a>branches</a></div><div class="card">'
+         + topProd.map(p => '<div class="li"><div class="a">'+esc(p.name)+'</div>'
+           + '<div class="q">×'+f0(p.qty)+'</div><div class="b">'+f3(p.amount)+'</div></div>').join('')
+         + '</div>' : '');
+
   h += '<div class="upd">Updated '+fmtClock(new Date().toISOString().slice(0,19).replace('T',' '))+'</div>';
   body.innerHTML = h;
+
+  body.querySelectorAll('[data-wc]').forEach(el => el.onclick = () => {
+    const id = +el.dataset.wc, c = whole.find(x => x.id === id);
+    pushSheet(lvlInvoices(c.name, [['partner_id','=',id]],
+      r.label+' · invoiced '+f3(c.inv)+' · credited '+f3(c.cn)+' · net '+f3(c.net)));
+  });
+  body.querySelectorAll('[data-vc]').forEach(el => el.onclick = () => {
+    const id = +el.dataset.vc, c = van.find(x => x.id === id);
+    pushSheet(lvlPosOrders(c.name, [['partner_id','=',id]],
+      r.label+' · '+f0(c.orders)+' orders paid on delivery'));
+  });
 
   document.getElementById('k-sales').onclick = () => pushSheet(async () => {
     const rows = [
@@ -1165,6 +1386,87 @@ async function weeklySeries(from, to){
     out.push({ms:chunk[0].ms, v:+chunk.reduce((s,x) => s + x.v, 0).toFixed(3), short:dShort(chunk[0].ms)});
   }
   return out;
+}
+
+/* ======================= RENDER: DRIVERS ======================= */
+async function renderDrivers(){
+  const body = document.getElementById('body');
+  const r = rangeNow();
+  await loadCompanies();
+  const drivers = await driversData(r.from, r.to);
+  let h = '';
+
+  if (!drivers.length){
+    body.innerHTML = '<div class="card"><div class="sh-empty">No driver activity in '
+      + esc(r.label) + (branchCo() ? ' for ' + esc(branchLabel()) : '') + '.</div></div>';
+    return;
+  }
+
+  const tot = drivers.reduce((s,d) => s + d.sales, 0);
+  const totR = drivers.reduce((s,d) => s + d.repl, 0);
+  h += '<div class="card"><div class="lab">Driver sales · ' + esc(r.label) + ' · ' + esc(branchLabel()) + '</div>'
+     + '<div class="big">' + f0(tot) + '<small>' + CUR + '</small></div>'
+     + '<div class="sub">' + drivers.length + ' driver' + (drivers.length === 1 ? '' : 's')
+     + ' active · replacements <b>' + f3(totR) + '</b>'
+     + (tot ? ' (' + pct(totR, tot).toFixed(1) + '% of sales)' : '') + '</div></div>';
+
+  drivers.forEach((d, i) => {
+    const parts = Object.values(d.byPartner)
+      .filter(p => Math.abs(p.sales) > 0.0005 || Math.abs(p.repl) > 0.0005)
+      .sort((a,b) => b.sales - a.sales);
+    h += '<div class="h"><span>' + esc(d.driver || d.till) + '</span><a>' + esc(d.till) + ' · ' + esc(d.branch) + '</a></div>'
+       + '<div class="card">'
+       + '<div class="st" style="margin-bottom:10px">'
+       + '<div class="card"><div class="lab">Period</div><div class="mid">' + f0(d.sales) + '</div></div>'
+       + '<div class="card"><div class="lab">Today</div><div class="mid">' + f0(d.today) + '</div></div>'
+       + '<div class="card"><div class="lab">Orders</div><div class="mid">' + f0(d.orders) + '</div></div>'
+       + '</div>'
+       + '<div class="li" style="border-bottom:0;padding-top:0"><div class="a">Replacements'
+       + '<small>' + (d.sales ? pct(d.repl, d.sales).toFixed(1) + '% of this driver’s sales' : 'no sales in the period') + '</small></div>'
+       + '<div class="b">' + f3(d.repl) + '</div></div>';
+
+    if (parts.length){
+      h += '<div class="h" style="margin-top:4px"><span>By grocery</span><a>sales · replacement · %</a></div>'
+         + parts.slice(0, 40).map(p =>
+             '<div class="li" data-drv="' + d.cfg + '" data-part="' + p.id + '">'
+             + '<div class="a">' + esc(p.name) + '<small>' + f0(p.orders) + ' orders</small></div>'
+             + '<div class="q">' + f0(p.sales) + '</div>'
+             + '<div class="b">' + f3(p.repl) + '</div>'
+             + '<div class="q">' + (p.sales ? pct(p.repl, p.sales).toFixed(1) + '%' : '—') + '</div>'
+             + (p.repl ? '<span class="chev">›</span>' : '') + '</div>').join('');
+    }
+    h += '</div>';
+  });
+  h += '<div class="upd">Replacements are pos.product.scrap records of type “replacement”</div>';
+  body.innerHTML = h;
+
+  body.querySelectorAll('[data-part]').forEach(el => el.onclick = () => {
+    const cfg = +el.dataset.drv, pid = +el.dataset.part;
+    const d = drivers.find(x => x.cfg === cfg);
+    const p = d && d.byPartner[pid];
+    if (!p || !p.repl) return;
+    pushSheet(async () => {
+      const rr = rangeNow();
+      const heads = await searchRead('pos.product.scrap',
+        [['scrap_type','=','replacement'], ['config_id','=',cfg],
+         ['date','>=',odooDT(rr.from)], ['date','<',odooDT(rr.to)]],
+        ['partner_id','date'], {limit:2000});
+      const mine = heads.filter(x => x.partner_id && x.partner_id[0] === pid).map(x => x.id);
+      const lines = mine.length ? await searchRead('pos.product.scrap.line',
+        [['scrap_id','in',mine]], ['product_id','quantity','total_price','date'],
+        {limit:2000, order:'total_price desc'}) : [];
+      const byProd = {};
+      lines.forEach(l => {
+        const k = l.product_id ? l.product_id[1] : '—';
+        byProd[k] = byProd[k] || {label:stripCode(k), qty:0, amount:0};
+        byProd[k].qty += l.quantity || 0;
+        byProd[k].amount += l.total_price || 0;
+      });
+      return {title:p.name, sub:(d.driver || d.till) + ' · ' + rr.label + ' · replacements',
+        rows:Object.values(byProd).sort((a,b) => b.amount - a.amount)
+          .map(v => ({label:v.label, qty:'×' + f0(v.qty), amount:v.amount}))};
+    });
+  });
 }
 
 /* ======================= RENDER: MONEY ======================= */
@@ -1310,7 +1612,7 @@ function step(dir){
     const span = STATE.range.to - STATE.range.from;
     STATE.range = {from:STATE.range.from + dir*span, to:STATE.range.to + dir*span, label:'custom range'};
     STATE.range.label = dShort(STATE.range.from)+' – '+dShort(STATE.range.to-DAY);
-  } else if (STATE.tab === 'month'){
+  } else if (STATE.tab === 'month' || STATE.tab === 'drivers'){
     let y = STATE.mon.y, m = STATE.mon.m + dir;
     if (m > 12){ m = 1; y++; } if (m < 1){ m = 12; y--; }
     STATE.mon = {y:y, m:m};
@@ -1362,6 +1664,7 @@ async function paint(){
     if (!UID) await authenticate();
     await loadConfigs();
     if (STATE.tab === 'money') await renderMoney();
+    else if (STATE.tab === 'drivers') await renderDrivers();
     else if (STATE.tab === 'month' || STATE.range) await renderMonth();
     else await renderToday();
   }catch(e){
@@ -1381,7 +1684,7 @@ async function paint(){
 }
 function go(tab){
   STATE.tab = tab;
-  if (tab !== 'month') STATE.range = null;
+  if (tab !== 'month' && tab !== 'drivers') STATE.range = null;
   const p = document.getElementById('pick'); if (p) p.classList.remove('on');
   closeSheet(); paint();
 }
