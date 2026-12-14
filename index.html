@@ -748,15 +748,14 @@ async function driversData(from, to){
   await loadConfigs();
   const ids = driverCfgIds();
   if (!ids.length) return [];
-  const [perCfg, todayCfg, repl] = await Promise.all([
+  const [perCfg, repl] = await Promise.all([
     readGroup('pos.order', posDomFor(ids, from, to), ['amount_total'], ['config_id','partner_id']),
-    readGroup('pos.order', posDomFor(ids, todayMs, todayMs + DAY), ['amount_total'], ['config_id']),
     scrapData(from, to, 'replacement', ids)
   ]);
   const drv = {};
   ids.forEach(id => {
     drv[id] = {cfg:id, till:CFGS[id].name, branch:companyName(CFGS[id].co),
-               sales:0, orders:0, today:0, repl:0, driver:'', byPartner:{}};
+               sales:0, orders:0, repl:0, driver:'', byPartner:{}};
   });
   perCfg.forEach(r => {
     const cid = r.config_id ? r.config_id[0] : 0;
@@ -765,12 +764,9 @@ async function driversData(from, to){
     drv[cid].sales += amt; drv[cid].orders += n;
     const p = r.partner_id;
     const pid = p ? p[0] : 0, nm = p ? p[1] : '(walk-in)';
-    const b = drv[cid].byPartner[pid] = drv[cid].byPartner[pid] || {id:pid, name:nm, sales:0, orders:0, repl:0};
+    const b = drv[cid].byPartner[pid] = drv[cid].byPartner[pid]
+      || {id:pid, name:nm, sales:0, orders:0, repl:0, replLines:0};
     b.sales += amt; b.orders += n;
-  });
-  todayCfg.forEach(r => {
-    const cid = r.config_id ? r.config_id[0] : 0;
-    if (drv[cid]) drv[cid].today = r.amount_total || 0;
   });
   Object.keys(repl.byCfg).forEach(cid => {
     if (!drv[cid]) return;
@@ -785,8 +781,10 @@ async function driversData(from, to){
   Object.values(repl.byCfgPartner).forEach(v => {
     const d = drv[v.cfg];
     if (!d) return;
-    const b = d.byPartner[v.id] = d.byPartner[v.id] || {id:v.id, name:v.name, sales:0, orders:0, repl:0};
+    const b = d.byPartner[v.id] = d.byPartner[v.id]
+      || {id:v.id, name:v.name, sales:0, orders:0, repl:0, replLines:0};
     b.repl += v.amount;
+    b.replLines += v.lines || 0;
   });
   return Object.values(drv)
     .filter(d => Math.abs(d.sales) > 0.0005 || Math.abs(d.repl) > 0.0005)   // hide idle tills
@@ -1410,63 +1408,91 @@ async function renderDrivers(){
      + ' active · replacements <b>' + f3(totR) + '</b>'
      + (tot ? ' (' + pct(totR, tot).toFixed(1) + '% of sales)' : '') + '</div></div>';
 
-  drivers.forEach((d, i) => {
-    const parts = Object.values(d.byPartner)
-      .filter(p => Math.abs(p.sales) > 0.0005 || Math.abs(p.repl) > 0.0005)
-      .sort((a,b) => b.sales - a.sales);
-    h += '<div class="h"><span>' + esc(d.driver || d.till) + '</span><a>' + esc(d.till) + ' · ' + esc(d.branch) + '</a></div>'
-       + '<div class="card">'
-       + '<div class="st" style="margin-bottom:10px">'
-       + '<div class="card"><div class="lab">Period</div><div class="mid">' + f0(d.sales) + '</div></div>'
-       + '<div class="card"><div class="lab">Today</div><div class="mid">' + f0(d.today) + '</div></div>'
-       + '<div class="card"><div class="lab">Orders</div><div class="mid">' + f0(d.orders) + '</div></div>'
-       + '</div>'
-       + '<div class="li" style="border-bottom:0;padding-top:0"><div class="a">Replacements'
-       + '<small>' + (d.sales ? pct(d.repl, d.sales).toFixed(1) + '% of this driver’s sales' : 'no sales in the period') + '</small></div>'
-       + '<div class="b">' + f3(d.repl) + '</div></div>';
-
-    if (parts.length){
-      h += '<div class="h" style="margin-top:4px"><span>By grocery</span><a>sales · replacement · %</a></div>'
-         + parts.slice(0, 40).map(p =>
-             '<div class="li" data-drv="' + d.cfg + '" data-part="' + p.id + '">'
-             + '<div class="a">' + esc(p.name) + '<small>' + f0(p.orders) + ' orders</small></div>'
-             + '<div class="q">' + f0(p.sales) + '</div>'
-             + '<div class="b">' + f3(p.repl) + '</div>'
-             + '<div class="q">' + (p.sales ? pct(p.repl, p.sales).toFixed(1) + '%' : '—') + '</div>'
-             + (p.repl ? '<span class="chev">›</span>' : '') + '</div>').join('');
-    }
-    h += '</div>';
-  });
-  h += '<div class="upd">Replacements are pos.product.scrap records of type “replacement”</div>';
+  /* One row per driver. Two figures, both tappable: the detail lives in the
+     sheets rather than on the row, so the list stays readable on a phone
+     however many drivers are out. */
+  h += '<div class="h"><span>Drivers</span><a>tap a figure</a></div><div class="card">'
+     + drivers.map(d =>
+         '<div class="li" style="cursor:default">'
+         + '<div class="a">' + esc(d.driver || d.till)
+         + '<small>' + esc(d.till) + ' · ' + esc(d.branch) + '</small></div>'
+         + '<div class="b tap" data-sales="' + d.cfg + '">' + f0(d.sales) + '</div>'
+         + '<div class="b tap" data-repl="' + d.cfg + '" style="color:'
+         + (d.repl ? 'var(--bad)' : 'var(--mut)') + '">' + f3(d.repl) + '</div>'
+         + '</div>').join('')
+     + '</div>'
+     + '<div class="note">Left figure is sales, right figure is replacements. '
+     + 'Tap either to see it broken down by grocery.</div>';
   body.innerHTML = h;
 
-  body.querySelectorAll('[data-part]').forEach(el => el.onclick = () => {
-    const cfg = +el.dataset.drv, pid = +el.dataset.part;
-    const d = drivers.find(x => x.cfg === cfg);
-    const p = d && d.byPartner[pid];
-    if (!p || !p.repl) return;
+  const partsOf = d => Object.values(d.byPartner)
+    .filter(p => Math.abs(p.sales) > 0.0005 || Math.abs(p.repl) > 0.0005);
+
+  /* Sheet 1: this driver's sales, grocery by grocery. */
+  body.querySelectorAll('[data-sales]').forEach(el => el.onclick = () => {
+    const d = drivers.find(x => x.cfg === +el.dataset.sales);
+    if (!d) return;
     pushSheet(async () => {
       const rr = rangeNow();
-      const heads = await searchRead('pos.product.scrap',
-        [['scrap_type','=','replacement'], ['config_id','=',cfg],
-         ['date','>=',odooDT(rr.from)], ['date','<',odooDT(rr.to)]],
-        ['partner_id','date'], {limit:2000});
-      const mine = heads.filter(x => x.partner_id && x.partner_id[0] === pid).map(x => x.id);
-      const lines = mine.length ? await searchRead('pos.product.scrap.line',
-        [['scrap_id','in',mine]], ['product_id','quantity','total_price','date'],
-        {limit:2000, order:'total_price desc'}) : [];
-      const byProd = {};
-      lines.forEach(l => {
-        const k = l.product_id ? l.product_id[1] : '—';
-        byProd[k] = byProd[k] || {label:stripCode(k), qty:0, amount:0};
-        byProd[k].qty += l.quantity || 0;
-        byProd[k].amount += l.total_price || 0;
-      });
-      return {title:p.name, sub:(d.driver || d.till) + ' · ' + rr.label + ' · replacements',
-        rows:Object.values(byProd).sort((a,b) => b.amount - a.amount)
-          .map(v => ({label:v.label, qty:'×' + f0(v.qty), amount:v.amount}))};
+      const rows = partsOf(d).filter(p => Math.abs(p.sales) > 0.0005)
+        .sort((a,b) => b.sales - a.sales)
+        .map(p => ({label:p.name, sub:f0(p.orders) + ' order' + (p.orders === 1 ? '' : 's'),
+                    amount:p.sales,
+                    next:lvlPosOrders(p.name,
+                      [['config_id','=',d.cfg], ['partner_id','=',p.id]],
+                      (d.driver || d.till) + ' · ' + rr.label)}));
+      rows.push({label:'TOTAL', sub:f0(d.orders) + ' orders', amount:d.sales});
+      return {title:(d.driver || d.till), sub:'Sales by grocery · ' + rr.label,
+              total:d.sales, rows:rows};
     });
   });
+
+  /* Sheet 2: the same driver's replacements, with what each grocery costs
+     as a share of what it buys. */
+  body.querySelectorAll('[data-repl]').forEach(el => el.onclick = () => {
+    const d = drivers.find(x => x.cfg === +el.dataset.repl);
+    if (!d || !d.repl) return;
+    pushSheet(async () => {
+      const rr = rangeNow();
+      const rows = partsOf(d).filter(p => Math.abs(p.repl) > 0.0005)
+        .sort((a,b) => b.repl - a.repl)
+        .map(p => ({label:p.name,
+                    sub:f0(p.replLines) + ' line' + (p.replLines === 1 ? '' : 's')
+                        + ' · ' + (p.sales ? pct(p.repl, p.sales).toFixed(1) + '% of its sales'
+                                           : 'no sales'),
+                    amount:p.repl,
+                    next:lvlReplacementProducts(d, p, rr)}));
+      rows.push({label:'TOTAL',
+                 sub:d.sales ? pct(d.repl, d.sales).toFixed(1) + '% of this driver’s sales' : '',
+                 amount:d.repl});
+      return {title:(d.driver || d.till), sub:'Replacements by grocery · ' + rr.label,
+              total:d.repl, rows:rows};
+    });
+  });
+}
+
+/* Level 2 of the replacement sheet: what was actually replaced. */
+function lvlReplacementProducts(d, p, rr){
+  return async () => {
+    const heads = await searchRead('pos.product.scrap',
+      [['scrap_type','=','replacement'], ['config_id','=',d.cfg],
+       ['partner_id','=',p.id],
+       ['date','>=',odooDT(rr.from)], ['date','<',odooDT(rr.to)]],
+      ['date'], {limit:2000});
+    const lines = heads.length ? await searchRead('pos.product.scrap.line',
+      [['scrap_id','in',heads.map(x => x.id)]],
+      ['product_id','quantity','total_price'], {limit:4000}) : [];
+    const byProd = {};
+    lines.forEach(l => {
+      const k = l.product_id ? l.product_id[1] : '—';
+      byProd[k] = byProd[k] || {label:stripCode(k), qty:0, amount:0};
+      byProd[k].qty += l.quantity || 0;
+      byProd[k].amount += l.total_price || 0;
+    });
+    return {title:p.name, sub:'Replaced products · ' + (d.driver || d.till) + ' · ' + rr.label,
+      rows:Object.values(byProd).sort((a,b) => b.amount - a.amount)
+        .map(v => ({label:v.label, qty:'×' + f0(v.qty), amount:v.amount}))};
+  };
 }
 
 /* ======================= RENDER: MONEY ======================= */
