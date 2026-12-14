@@ -10,7 +10,10 @@
 <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
 <meta name="apple-mobile-web-app-title" content="Bread Toast">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- "default", not "black-translucent": translucent makes iOS draw the page
+     *behind* the status bar, which is what pushed the branch chips under the
+     notch on a home-screen install. -->
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -27,12 +30,22 @@
 html,body{background:var(--bg);color:var(--ink)}
 body{font-family:'IBM Plex Sans',system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;
   font-variant-numeric:tabular-nums;font-size:15px;line-height:1.4;-webkit-font-smoothing:antialiased}
-.app{max-width:480px;margin:0 auto;min-height:100vh;position:relative;padding-bottom:78px}
+.app{max-width:480px;margin:0 auto;min-height:100vh;position:relative;
+  padding-bottom:calc(78px + env(safe-area-inset-bottom))}
 a{color:inherit;text-decoration:none}
 
 /* ---------- header ---------- */
-.top{position:sticky;top:0;z-index:40;background:var(--head);color:#FFF9EE;
-  padding:14px 16px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+/* Header and branch chips stick together as ONE block. They used to stick
+   separately, with the chips pinned at a hard-coded top:52px that assumed the
+   header's height - so the moment the notch inset made the header taller, the
+   chips slid underneath it and could not be tapped. One wrapper means no
+   magic number to keep in step. */
+.stickytop{position:sticky;top:0;z-index:40}
+.top{background:var(--head);color:#FFF9EE;
+  padding:calc(14px + env(safe-area-inset-top)) 16px 12px;
+  padding-left:calc(16px + env(safe-area-inset-left));
+  padding-right:calc(16px + env(safe-area-inset-right));
+  display:flex;justify-content:space-between;align-items:center;gap:10px}
 .top .brand{display:flex;align-items:center;gap:9px;min-width:0}
 /* The logo's own background is white, so on the brown header it sits in a
    cream chip rather than being keyed out - removing the white would leave
@@ -50,8 +63,11 @@ a{color:inherit;text-decoration:none}
 .cust.on{background:#FFF9EE;color:var(--head2);border-color:#FFF9EE;font-weight:700}
 
 /* ---------- branch selector ---------- */
-.br{position:sticky;top:52px;z-index:39;background:var(--head2);display:flex;gap:6px;
-  padding:8px 10px;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+/* Scrolls horizontally when the five chips do not fit; the side insets keep
+   the first and last chip clear of a rounded corner in landscape. */
+.br{background:var(--head2);display:flex;gap:6px;
+  padding:8px calc(10px + env(safe-area-inset-right)) 8px calc(10px + env(safe-area-inset-left));
+  overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
 .br::-webkit-scrollbar{display:none}
 .br button{flex:none;font-family:inherit;font-size:12px;font-weight:600;cursor:pointer;
   border:1px solid rgba(255,249,238,.4);background:none;color:#FFF9EE;border-radius:999px;padding:5px 13px}
@@ -173,7 +189,9 @@ a{color:inherit;text-decoration:none}
 
 <!-- ===================== PASSWORD GATE ===================== -->
 <style>
-  .gate{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px;
+  .gate{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;
+        padding:calc(20px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right))
+                calc(20px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left));
         background:linear-gradient(135deg,var(--head2) 0%,#8A6F4D 55%,#B08C5F 100%);}
   .gate-card{width:100%;max-width:380px;background:#fff;border-radius:18px;padding:34px 28px;text-align:center;
              box-shadow:0 18px 50px rgba(0,0,0,.32);}
@@ -211,15 +229,16 @@ a{color:inherit;text-decoration:none}
 </div>
 
 <div class="app" id="app" style="display:none">
-  <div class="top">
-    <span class="brand">
-      <img src="assets/logo.png" alt="" width="32" height="32" decoding="async">
-      <b>Bread Toast</b>
-    </span>
-    <div class="d" id="dctl"></div>
+  <div class="stickytop">
+    <div class="top">
+      <span class="brand">
+        <img src="assets/logo.png" alt="" width="32" height="32" decoding="async">
+        <b>Bread Toast</b>
+      </span>
+      <div class="d" id="dctl"></div>
+    </div>
+    <div class="br" id="br"></div>
   </div>
-
-  <div class="br" id="br"></div>
 
   <div class="pick" id="pick">
     <div class="rowf"><label for="pf">From</label><input type="date" id="pf"></div>
